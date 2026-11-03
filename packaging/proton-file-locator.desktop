@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Proton File Locator
+Comment=Find, link and back up Proton game saves
+Exec=proton-file-locator
+Icon=proton-file-locator
+Terminal=false
+Categories=Utility;
+StartupWMClass=proton-file-locator
