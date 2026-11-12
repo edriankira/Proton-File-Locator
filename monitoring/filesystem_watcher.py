@@ -1,4 +1,4 @@
-"""Watchdog-based monitoring of selected Proton prefixes."""
+"""Watchdog-based monitoring of selected Proton prefixes and user-added folders."""
 
 from __future__ import annotations
 
@@ -50,8 +50,11 @@ class FilesystemWatcher:
         if self._thread:
             self._thread.join(timeout=3)
 
-    def watch(self, prefix_id: int, prefix_path: str) -> bool:
-        root = Path(prefix_path) / (DRIVE_C_REL if self.scope == "drive_c" else USER_REL)
+    def watch(self, prefix_id: int, prefix_path: str, kind: str = "proton") -> bool:
+        if kind == "folder":
+            root = Path(prefix_path)
+        else:
+            root = Path(prefix_path) / (DRIVE_C_REL if self.scope == "drive_c" else USER_REL)
         with self._lock:
             if prefix_id in self._handlers:
                 return True

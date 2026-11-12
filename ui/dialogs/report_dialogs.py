@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QWidget
 
 from core.change_detector import ChangeSet
 from core.file_classifier import user_relative
 from database.models import ScanHistory
+from ui.dialogs.base import dialog_layout
 from ui.widgets import DataTable, item
 from utils.filesystem import format_ts
 
@@ -17,19 +19,20 @@ class ScanHistoryDialog(QDialog):
         self.setWindowTitle(f"Scan history – {title}")
         self.resize(980, 520)
         table = DataTable(["Date", "Trigger", "Entries", "New files", "New folders", "Modified",
-                           "Deleted", "Renamed", "Duration"])
+                           "Deleted", "Renamed", "Duration"], stretch_column=0,
+                          widths={1: 100, 2: 80, 3: 90, 4: 100, 5: 90, 6: 80, 7: 90, 8: 90},
+                          empty_text="This prefix has not been scanned yet.", sort=(0, Qt.DescendingOrder))
         table.set_rows([
             (h, [
                 item(format_ts(h.scan_date), h.scan_date),
-                item("baseline" if h.is_baseline else h.trigger),
+                item("baseline" if h.is_baseline else h.trigger, chip="accent" if h.is_baseline else "muted"),
                 item(h.total_files, h.total_files), item(h.new_files, h.new_files),
                 item(h.new_dirs, h.new_dirs), item(h.modified_files, h.modified_files),
                 item(h.deleted_files, h.deleted_files), item(h.renamed_files, h.renamed_files),
                 item(f"{h.duration:.2f}s", h.duration),
             ]) for h in history
         ])
-        table.resize_columns()
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self, f"Scan history — {title}")
         lay.addWidget(table)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
@@ -66,8 +69,7 @@ class SessionReportDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Game session finished – {game}")
         self.resize(900, 600)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"<b>{game}</b> exited. Files changed during the session: {changes.summary()}."))
+        lay = dialog_layout(self, f"{game} closed", f"Changes during this session: {changes.summary()}.")
         if suggestions:
             s = QLabel("Possible save folders (review them under Detected Files → Candidate Folders):\n  "
                        + "\n  ".join(suggestions))
@@ -81,6 +83,7 @@ class SessionReportDialog(QDialog):
         lay.addWidget(note)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
         self.review = bb.addButton("Review candidate folders", QDialogButtonBox.AcceptRole)
+        self.review.setProperty("kind", "primary")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)

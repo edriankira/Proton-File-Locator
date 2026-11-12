@@ -72,7 +72,7 @@ class MonitorService:
         if s.auto_monitor:
             for prefix in self.db.list_prefixes():
                 if prefix.monitored:
-                    self.watcher.watch(prefix.id, prefix.prefix_path)
+                    self.watcher.watch(prefix.id, prefix.prefix_path, prefix.kind)
             self._reconcile_thread = threading.Thread(target=self._reconcile_loop, name="reconcile", daemon=True)
             self._reconcile_thread.start()
         if s.process_monitor:
@@ -96,7 +96,7 @@ class MonitorService:
         self.db.set_prefix_monitored(prefix.id, monitored)
         if self.watcher and self.settings.auto_monitor:
             if monitored:
-                self.watcher.watch(prefix.id, prefix.prefix_path)
+                self.watcher.watch(prefix.id, prefix.prefix_path, prefix.kind)
             elif prefix.id not in self._sessions:
                 self.watcher.unwatch(prefix.id)
 
@@ -147,7 +147,7 @@ class MonitorService:
         snapshot = self.scans.snapshot(prefix.id)
         temp_watch = False
         if self.watcher and prefix.id not in self.watcher.watched_ids():
-            temp_watch = self.watcher.watch(prefix.id, prefix.prefix_path)
+            temp_watch = self.watcher.watch(prefix.id, prefix.prefix_path, prefix.kind)
         self._sessions[prefix.id] = (time.time(), snapshot, temp_watch)
         self.on_game_started(prefix, game)
 

@@ -6,7 +6,9 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.file_classifier import INTERESTING, PRIORITY, Category, FileClassifier, user_relative
+from core.file_classifier import (
+    GENERAL_TYPES, INTERESTING, INTERESTING_GENERAL, NOISE, PRIORITY, Category, FileClassifier, user_relative,
+)
 from core.settings import AppSettings
 from database.database import Database
 from database.models import SaveLocation
@@ -15,10 +17,11 @@ from utils.path_validator import is_within
 
 log = get_logger("save_manager")
 
-USER_CATEGORIES = ("save", "config", "profile", "other")
+USER_CATEGORIES = ("save", "config", "profile", "files", "other")
 _SUGGESTED_USER_CATEGORY = {
     Category.SAVE: "save", Category.UNREAL: "save", Category.UNITY: "save",
     Category.PROFILE: "profile", Category.CONFIG: "config", Category.DATABASE: "other",
+    **{c: "files" for c in GENERAL_TYPES},
 }
 
 
@@ -39,9 +42,12 @@ class CandidateFolder:
     reasons: list[str] = field(default_factory=list)
     category_counts: dict[str, int] = field(default_factory=dict)
     marked_as: str | None = None
+    location_kind: str = "proton"
 
     @property
     def display_path(self) -> str:
+        if not self.relative_path:
+            return "(top level)"
         return user_relative(self.relative_path)
 
     @property
@@ -68,7 +74,8 @@ class SaveManager:
             if row["is_dir"] or row["prefix_id"] not in prefixes:
                 continue
             anchor = classifier.anchor_folder(row["relative_path"])
-            if anchor:
+            # Files at the root of a user-added folder belong to the folder itself ("").
+            if anchor or prefixes[row["prefix_id"]].is_folder:
                 groups[(row["prefix_id"], anchor)].append(row)
 
         candidates = []
@@ -83,8 +90,16 @@ class SaveManager:
                 if c.confidence >= best_conf.get(c.category, -1):
                     best_conf[c.category] = c.confidence
                     reasons[c.category] = c.reason
-            dominant = next(cat for cat in PRIORITY if counts[cat])
-            if dominant not in INTERESTING and not include_uninteresting:
+            if prefix.is_folder:
+                # General folders: what most files are (ignoring noise), ties broken by PRIORITY.
+                meaningful = [c for c in PRIORITY if counts[c] and c not in NOISE]
+                dominant = (max(meaningful, key=lambda c: (counts[c], -PRIORITY.index(c))) if meaningful
+                            else next(cat for cat in PRIORITY if counts[cat]))
+                interesting = INTERESTING_GENERAL
+            else:
+                dominant = next(cat for cat in PRIORITY if counts[cat])
+                interesting = INTERESTING
+            if dominant not in interesting and not include_uninteresting:
                 continue
             first_seen = min(r["first_seen"] for r in rows)
             baseline = baselines.get(pid)
@@ -105,6 +120,7 @@ class SaveManager:
                 reasons=[reasons[c] for c in PRIORITY if c in reasons],
                 category_counts={c.value: n for c, n in counts.items()},
                 marked_as=marked.get(abs_path),
+                location_kind=prefix.kind,
             ))
         candidates.sort(key=lambda c: (not c.is_new, -c.confidence, -c.last_modified))
         return candidates

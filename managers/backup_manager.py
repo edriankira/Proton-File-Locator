@@ -82,7 +82,9 @@ class BackupManager:
         root = self.backup_root
         if paths_overlap(root, source):
             raise BackupError("The backup folder overlaps the save folder. Choose a different backup location.")
-        for prefix in self.db.list_prefixes(include_missing=True):
+        # Only Proton prefixes are off-limits; a user-added folder (even ~) may contain the
+        # backup folder, which scans skip.
+        for prefix in self.db.list_prefixes(include_missing=True, kind="proton"):
             if is_within(root, prefix.prefix_path):
                 raise BackupError(
                     f"The backup folder resolves inside a Proton prefix ({prefix.prefix_path}). "

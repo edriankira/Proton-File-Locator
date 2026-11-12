@@ -114,7 +114,7 @@ class Database:
 
     def upsert_prefix(
         self, proton_id: str, prefix_path: str, library_path: str | None,
-        game_name: str | None, name_source: str | None,
+        game_name: str | None, name_source: str | None, install_dir: str | None = None,
     ) -> ProtonPrefix:
         now = time.time()
         with self._lock:
@@ -122,8 +122,8 @@ class Database:
             if row is None:
                 self.execute(
                     "INSERT INTO proton_prefixes(proton_id, prefix_path, library_path, game_name, "
-                    "name_source, first_seen) VALUES (?, ?, ?, ?, ?, ?)",
-                    (proton_id, prefix_path, library_path, game_name, name_source, now),
+                    "name_source, first_seen, install_dir) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (proton_id, prefix_path, library_path, game_name, name_source, now, install_dir),
                 )
             else:
                 # Never overwrite a name the user chose.
@@ -133,16 +133,39 @@ class Database:
                         (game_name, name_source, row["id"]),
                     )
                 self.execute(
-                    "UPDATE proton_prefixes SET present = 1, library_path = ? WHERE id = ?",
-                    (library_path, row["id"]),
+                    "UPDATE proton_prefixes SET present = 1, library_path = ?, "
+                    "install_dir = COALESCE(?, install_dir) WHERE id = ?",
+                    (library_path, install_dir, row["id"]),
                 )
             return self.get_prefix_by_path(prefix_path)
 
     def mark_missing_prefixes(self, present_paths: set[str]) -> None:
+        """Flag discovered prefixes that disappeared. User-added folders are checked on disk instead."""
         with self._lock:
-            for row in self.query("SELECT id, prefix_path FROM proton_prefixes WHERE present = 1"):
-                if row["prefix_path"] not in present_paths:
-                    self.execute("UPDATE proton_prefixes SET present = 0 WHERE id = ?", (row["id"],))
+            for row in self.query("SELECT id, prefix_path, kind FROM proton_prefixes"):
+                if row["kind"] == "folder":
+                    present = Path(row["prefix_path"]).is_dir()
+                else:
+                    present = row["prefix_path"] in present_paths
+                self.execute("UPDATE proton_prefixes SET present = ? WHERE id = ?", (int(present), row["id"]))
+
+    def add_folder_location(self, path: str, label: str | None) -> ProtonPrefix:
+        """Register an arbitrary folder to scan like a prefix."""
+        with self._lock:
+            existing = self.get_prefix_by_path(path)
+            if existing is not None:
+                raise ValueError("This folder is already in the list." if existing.kind == "folder"
+                                 else "This folder is already listed as a Proton prefix.")
+            self.execute(
+                "INSERT INTO proton_prefixes(proton_id, prefix_path, game_name, name_source, first_seen, kind) "
+                "VALUES ('', ?, ?, ?, ?, 'folder')",
+                (path, label, "user" if label else None, time.time()),
+            )
+            return self.get_prefix_by_path(path)
+
+    def remove_location(self, prefix_id: int) -> None:
+        """Forget a user-added folder and its scan data. Never touches files on disk."""
+        self.execute("DELETE FROM proton_prefixes WHERE id = ? AND kind = 'folder'", (prefix_id,))
 
     def get_prefix(self, prefix_id: int) -> ProtonPrefix | None:
         return from_row(ProtonPrefix, self.query_one("SELECT * FROM proton_prefixes WHERE id = ?", (prefix_id,)))
@@ -152,12 +175,18 @@ class Database:
             ProtonPrefix, self.query_one("SELECT * FROM proton_prefixes WHERE prefix_path = ?", (prefix_path,))
         )
 
-    def list_prefixes(self, include_missing: bool = False) -> list[ProtonPrefix]:
-        sql = "SELECT * FROM proton_prefixes"
+    def list_prefixes(self, include_missing: bool = False, kind: str | None = None) -> list[ProtonPrefix]:
+        """All scan locations; ``kind`` limits to 'proton' prefixes or user-added 'folder's."""
+        sql, where, params = "SELECT * FROM proton_prefixes", [], []
         if not include_missing:
-            sql += " WHERE present = 1"
+            where.append("present = 1")
+        if kind:
+            where.append("kind = ?")
+            params.append(kind)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY COALESCE(game_name, proton_id) COLLATE NOCASE"
-        return [from_row(ProtonPrefix, r) for r in self.query(sql)]
+        return [from_row(ProtonPrefix, r) for r in self.query(sql, params)]
 
     def rename_prefix(self, prefix_id: int, name: str | None) -> None:
         name = (name or "").strip() or None

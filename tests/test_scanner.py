@@ -121,3 +121,23 @@ def test_shortcuts_vdf(tmp_path):
     data = b"\x00shortcuts\x00" + b"\x000\x00" + entry + b"\x08\x08"
     p = write(tmp_path / "shortcuts.vdf", data)
     assert read_shortcuts(p) == {str(-1294967295 & 0xFFFFFFFF): "My Shortcut"}
+
+
+def test_game_folder_from_exe():
+    from core.game_identifier import game_folder_from_exe
+    assert game_folder_from_exe('"/home/deck/Games/Cool Game v1.2/Game.exe"') == "/home/deck/Games/Cool Game v1.2"
+    # Generic folders (build output, numbered IDs, bin/Win64) are skipped.
+    assert game_folder_from_exe("/home/deck/Games/Cool Game/Binaries/Win64/cool.exe") == "/home/deck/Games/Cool Game"
+    assert game_folder_from_exe("/home/deck/Games/Fever ver 1.0.3/RJ01248879/x.exe") == "/home/deck/Games/Fever ver 1.0.3"
+    # System launchers say nothing about the game.
+    assert game_folder_from_exe('"/usr/bin/flatpak"') is None
+    assert game_folder_from_exe("") is None
+
+
+def test_install_dir_stored(db, settings, steam):
+    write(steam / "steamapps/appmanifest_123456.acf",
+          '"AppState"\n{\n\t"appid"\t\t"123456"\n\t"name"\t\t"Test Game"\n\t"installdir"\t\t"TestGame"\n}\n')
+    p = {x.proton_id: x for x in ScanManager(db, settings).refresh_prefixes()}["123456"]
+    assert p.install_dir == str(steam / "steamapps/common/TestGame")
+    assert p.install_folder_name == "TestGame"
+    assert db.schema_version() >= 2

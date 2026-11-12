@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -18,8 +19,12 @@ from database.database import Database
 from database.models import ProtonPrefix
 from utils.filesystem import file_sha256
 from utils.logger import get_logger
+from utils.path_validator import is_within
 
 log = get_logger("scan_manager")
+
+# Virtual or system trees that make no sense to index.
+FORBIDDEN_ROOTS = ("/proc", "/sys", "/dev", "/run/user", "/boot", "/usr", "/etc", "/var/lib")
 
 
 @dataclass
@@ -65,11 +70,38 @@ class ScanManager:
         for d in detected:
             name, source = identifier.identify(d.proton_id)
             self.db.upsert_prefix(
-                d.proton_id, str(d.prefix_path), str(d.library_path) if d.library_path else None, name, source
+                d.proton_id, str(d.prefix_path), str(d.library_path) if d.library_path else None, name, source,
+                identifier.install_dir(d.proton_id),
             )
             paths.add(str(d.prefix_path))
         self.db.mark_missing_prefixes(paths)
-        return self.db.list_prefixes()
+        return self.db.list_prefixes(kind="proton")
+
+    # ---------------------------------------------------- user-added folders
+
+    def add_folder(self, path: str, label: str | None = None) -> ProtonPrefix:
+        """Track any folder like a prefix: scan it, watch it, manage its sub-folders."""
+        folder = Path(os.path.expanduser(path.strip()))
+        if not folder.is_absolute():
+            raise ValueError("Choose a full folder path.")
+        if not folder.is_dir():
+            raise FileNotFoundError(f"Folder does not exist: {folder}")
+        real = Path(os.path.realpath(folder))
+        if real == Path("/") or any(real == Path(p) or Path(p) in real.parents for p in FORBIDDEN_ROOTS):
+            raise ValueError(f"{real} is a system folder and cannot be scanned.")
+        for own in (self.settings.symlink_root, self.settings.backup_root):
+            if is_within(real, os.path.expanduser(own)):
+                raise ValueError("That folder is inside this app's own symlink or backup folder.")
+        loc = self.db.add_folder_location(str(folder), (label or "").strip() or None)
+        log.info("Added folder location %s", folder)
+        return loc
+
+    def remove_folder(self, prefix_id: int) -> None:
+        loc = self.db.get_prefix(prefix_id)
+        if loc is None or not loc.is_folder:
+            raise ValueError("Only folders you added can be removed.")
+        self.db.remove_location(prefix_id)
+        log.info("Removed folder location %s (files untouched)", loc.prefix_path)
 
     # ----------------------------------------------------------------- scans
 
@@ -92,7 +124,7 @@ class ScanManager:
             raise ValueError(f"Unknown prefix id {prefix_id}")
         prefix_path = Path(prefix.prefix_path)
         if not prefix_path.is_dir():
-            raise FileNotFoundError(f"Prefix folder no longer exists: {prefix_path}")
+            raise FileNotFoundError(f"Folder no longer exists: {prefix_path}")
 
         started = time.time()
         previous_rows = self.db.load_snapshot(prefix_id)
@@ -101,11 +133,14 @@ class ScanManager:
         ) is None
 
         scanner = PrefixScanner(
-            scope=self.settings.scan_scope,
+            scope="folder" if prefix.is_folder else self.settings.scan_scope,
             follow_internal_symlinks=self.settings.follow_internal_symlinks,
             ignore_patterns=self.settings.ignore_patterns,
             cancel_event=cancel_event,
             progress=progress,
+            # Never index this app's own output (matters when a watched folder contains it).
+            exclude_dirs=[os.path.expanduser(self.settings.symlink_root),
+                          os.path.expanduser(self.settings.backup_root)],
         )
         result = scanner.scan(prefix_path)
         changes = compare(_row_snapshot(previous_rows), snapshot_from_entries(result.entries))
@@ -223,9 +258,11 @@ class ScanManager:
         trigger: str = "manual",
         cancel_event: threading.Event | None = None,
         progress: Callable[[str], None] | None = None,
+        kind: str | None = None,
     ) -> list[ScanReport]:
+        """Scan every location, or only Proton prefixes / user folders when ``kind`` is given."""
         reports = []
-        for prefix in self.db.list_prefixes():
+        for prefix in self.db.list_prefixes(kind=kind):
             if cancel_event is not None and cancel_event.is_set():
                 break
             if progress:

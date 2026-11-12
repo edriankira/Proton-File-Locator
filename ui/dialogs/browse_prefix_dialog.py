@@ -6,11 +6,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QDir
 from PySide6.QtWidgets import (
-    QDialog, QFileSystemModel, QHBoxLayout, QHeaderView, QPushButton, QTreeView,
-    QVBoxLayout, QWidget,
+    QDialog, QFileSystemModel, QHBoxLayout, QHeaderView, QPushButton, QTreeView, QWidget,
 )
 
 from core.prefix_scanner import STEAMUSER_REL
+from ui.dialogs.base import dialog_layout
 from ui.widgets import path_label
 
 
@@ -18,7 +18,7 @@ class BrowsePrefixDialog(QDialog):
     """Tree view of the prefix. ``selected_folder`` is set if the user picks
     "Manage selected folder…"."""
 
-    def __init__(self, parent: QWidget | None, prefix_path: str, title: str):
+    def __init__(self, parent: QWidget | None, prefix_path: str, title: str, subtitle: str = ""):
         super().__init__(parent)
         self.setWindowTitle(f"Browse – {title}")
         self.resize(1000, 640)
@@ -43,13 +43,14 @@ class BrowsePrefixDialog(QDialog):
         self.path_label = path_label(str(root))
 
         self.manage = QPushButton("Manage selected folder…")
-        self.manage.setProperty("accent", True)
+        self.manage.setProperty("kind", "primary")
         self.manage.setEnabled(False)
         self.manage.clicked.connect(self._choose)
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
 
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self, title, subtitle or "Read-only view. Select a folder and choose "
+                                                     "“Manage selected folder…”.")
         lay.addWidget(self.tree, 1)
         lay.addWidget(self.path_label)
         row = QHBoxLayout()

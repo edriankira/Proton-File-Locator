@@ -36,5 +36,9 @@ fi
 echo "==> AppImage"
 mkdir -p "$ROOT/dist"
 # Extract-and-run so the build also works without FUSE (containers, Flatpak sandboxes).
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "$OUT"
+# Build to a temp file, then rename over the old one: a running copy keeps its
+# (now unlinked) file, so rebuilding works while the app is open.
+rm -f "$OUT.tmp"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "$OUT.tmp"
+mv -f "$OUT.tmp" "$OUT"
 echo "Built $OUT ($(du -h "$OUT" | cut -f1))"

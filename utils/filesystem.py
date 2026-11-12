@@ -76,3 +76,24 @@ def safe_name(name: str, fallback: str = "unnamed") -> str:
     """Make a string safe to use as a single path component."""
     cleaned = _UNSAFE.sub("_", name).strip(" .")
     return cleaned[:120] or fallback
+
+
+def format_when(ts: float | None) -> str:
+    """Compact, human-friendly timestamp: 'just now', '12 min ago', 'Today 17:19', '3 Nov 2026'."""
+    if not ts:
+        return "never"
+    dt = datetime.fromtimestamp(ts)
+    now = datetime.now()
+    delta = (now - dt).total_seconds()
+    if 0 <= delta < 60:
+        return "just now"
+    if 0 <= delta < 3600:
+        return f"{int(delta // 60)} min ago"
+    days = (now.date() - dt.date()).days
+    if days == 0:
+        return f"Today {dt:%H:%M}"
+    if days == 1:
+        return f"Yesterday {dt:%H:%M}"
+    if dt.year == now.year:
+        return f"{dt.day} {dt:%b} {dt:%H:%M}"
+    return f"{dt.day} {dt:%b %Y}"

@@ -100,7 +100,8 @@ class SymlinkManager:
         elif source.exists() and is_within(source, destination):
             plan.errors.append("Source is inside the destination path.")
         if prefix_path is not None and is_within(destination.parent, prefix_path):
-            plan.errors.append("Destination is inside the Proton prefix; links must be created outside it.")
+            plan.errors.append("Destination is inside the scanned location (Proton prefix or folder); "
+                               "links must be created outside it.")
 
         existing = describe_existing(destination)
         if existing:

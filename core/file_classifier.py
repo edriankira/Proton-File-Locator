@@ -1,9 +1,11 @@
-"""Heuristic classification of files found in a Proton prefix.
+"""Heuristic classification of files found in a Proton prefix or any other folder.
 
 Classification looks at the folder structure first and the extension second,
-because many games use extensionless or custom-format save files. Results are
-suggestions with a confidence score; nothing is treated as a save until the
-user confirms it.
+because many games use extensionless or custom-format save files. Outside game
+data it falls back to general file types (documents, images, archives...).
+Wine/Windows-specific rules only apply to paths inside a Proton prefix.
+Results are suggestions with a confidence score; nothing is treated as
+important until the user confirms it.
 """
 
 from __future__ import annotations
@@ -20,17 +22,32 @@ class Category(str, Enum):
     UNITY = "unity"
     UNREAL = "unreal"
     PROFILE = "profile"
+    DOCUMENT = "document"
+    IMAGE = "image"
+    VIDEO = "video"
+    AUDIO = "audio"
+    ARCHIVE = "archive"
+    CODE = "code"
+    EXECUTABLE = "program"
     LOG = "log"
     CACHE = "cache"
     SYSTEM = "system"
     UNKNOWN = "unknown"
 
 
-# Categories that make a folder worth suggesting to the user.
-INTERESTING = {Category.SAVE, Category.CONFIG, Category.DATABASE, Category.UNITY, Category.UNREAL, Category.PROFILE}
-# When a folder mixes categories, the earliest one in this list wins.
+GAME_DATA = {Category.SAVE, Category.CONFIG, Category.DATABASE, Category.UNITY, Category.UNREAL, Category.PROFILE}
+GENERAL_TYPES = {Category.DOCUMENT, Category.IMAGE, Category.VIDEO, Category.AUDIO, Category.ARCHIVE,
+                 Category.CODE, Category.EXECUTABLE}
+NOISE = {Category.LOG, Category.CACHE, Category.SYSTEM, Category.UNKNOWN}
+# Categories that make a folder worth suggesting: game data in Proton prefixes,
+# anything meaningful in user-added folders.
+INTERESTING = GAME_DATA
+INTERESTING_GENERAL = GAME_DATA | GENERAL_TYPES
+# When a prefix folder mixes categories, the earliest one in this list wins.
 PRIORITY = [Category.SAVE, Category.UNREAL, Category.UNITY, Category.PROFILE, Category.DATABASE,
-            Category.CONFIG, Category.UNKNOWN, Category.LOG, Category.CACHE, Category.SYSTEM]
+            Category.CONFIG, Category.DOCUMENT, Category.ARCHIVE, Category.IMAGE, Category.VIDEO,
+            Category.AUDIO, Category.CODE, Category.EXECUTABLE, Category.UNKNOWN, Category.LOG,
+            Category.CACHE, Category.SYSTEM]
 
 USER_PREFIX = ("pfx", "drive_c", "users", "steamuser")
 
@@ -39,7 +56,22 @@ AMBIGUOUS_SAVE_EXTS = {".dat", ".bin", ".bak"}
 CONFIG_EXTS = {".ini", ".cfg", ".conf", ".config", ".json", ".xml", ".yaml", ".yml", ".toml", ".vdf", ".properties"}
 DB_EXTS = {".db", ".sqlite", ".sqlite3", ".db3", ".ldb", ".mdb"}
 LOG_EXTS = {".log", ".dmp", ".mdmp"}
-CACHE_EXTS = {".tmp", ".cache", ".temp"}
+CACHE_EXTS = {".tmp", ".cache", ".temp", ".part", ".crdownload"}
+TYPE_EXTS = {
+    Category.DOCUMENT: {".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".md", ".xls", ".xlsx", ".ods", ".csv",
+                        ".ppt", ".pptx", ".odp", ".epub", ".mobi", ".cbz", ".cbr"},
+    Category.IMAGE: {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".svg", ".heic", ".avif",
+                     ".ico", ".psd", ".xcf", ".kra", ".raw", ".dng", ".tga", ".dds"},
+    Category.VIDEO: {".mp4", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".m4v", ".mpg", ".mpeg", ".ts"},
+    Category.AUDIO: {".mp3", ".flac", ".ogg", ".opus", ".wav", ".m4a", ".aac", ".wma", ".mid", ".midi"},
+    Category.ARCHIVE: {".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst", ".iso", ".chd",
+                       ".cso", ".rvz", ".nsp", ".xci", ".wbfs"},
+    Category.CODE: {".py", ".js", ".c", ".h", ".cpp", ".hpp", ".rs", ".go", ".java", ".kt", ".cs",
+                    ".lua", ".rb", ".php", ".html", ".css", ".sql", ".ipynb"},
+    Category.EXECUTABLE: {".exe", ".msi", ".appimage", ".sh", ".bat", ".cmd", ".dll", ".so", ".flatpakref",
+                          ".deb", ".rpm", ".apk"},
+}
+EXT_TYPE = {ext: cat for cat, exts in TYPE_EXTS.items() for ext in exts}
 
 SAVE_DIRS = {"save", "saves", "savegame", "savegames", "savedata", "save data", "savefiles",
              "saved games", "gamesaves", "game saves", "userdata", "slots"}
@@ -88,17 +120,19 @@ class FileClassifier:
         }
 
     def classify(self, relative_path: str, is_dir: bool = False) -> Classification:
+        in_prefix = PurePosixPath(relative_path).parts[:2] == ("pfx", "drive_c")
         parts = PurePosixPath(user_relative(relative_path)).parts
         lower = [p.lower() for p in parts]
         dirs = lower if is_dir else lower[:-1]
         name = lower[-1] if lower else ""
         ext = "" if is_dir else _ext(name)
 
-        for sys_path in SYSTEM_PATHS:
-            if tuple(lower[: len(sys_path)]) == sys_path:
-                return Classification(Category.SYSTEM, 80, "Wine/Windows system folder")
-        if lower[:1] == ["c:"] and len(lower) > 1 and lower[1] in {"windows", "programdata", "users"}:
-            return Classification(Category.SYSTEM, 60, "Windows system folder")
+        if in_prefix:
+            for sys_path in SYSTEM_PATHS:
+                if tuple(lower[: len(sys_path)]) == sys_path:
+                    return Classification(Category.SYSTEM, 80, "Wine/Windows system folder")
+            if lower[:1] == ["c:"] and len(lower) > 1 and lower[1] in {"windows", "programdata", "users"}:
+                return Classification(Category.SYSTEM, 60, "Windows system folder")
 
         if ext in self.extra_save_exts:
             return Classification(Category.SAVE, 90, f"user-defined save extension {ext}")
@@ -126,7 +160,7 @@ class FileClassifier:
             return Classification(Category.PROFILE, 60, "inside a profile folder")
 
         # Unity: AppData/LocalLow/<Company>/<Product>/...
-        if len(lower) >= 4 and lower[0] == "appdata" and lower[1] == "locallow":
+        if in_prefix and len(lower) >= 4 and lower[0] == "appdata" and lower[1] == "locallow":
             if ext in CONFIG_EXTS and name not in {"prefs"}:
                 return Classification(Category.UNITY, 65, "Unity persistent data (config-like)")
             return Classification(Category.UNITY, 70, "Unity persistent data folder")
@@ -135,9 +169,12 @@ class FileClassifier:
             return Classification(Category.DATABASE, 70, f"database file {ext}")
         if ext in CONFIG_EXTS or any(d in CONFIG_DIRS for d in dirs):
             return Classification(Category.CONFIG, 65, "configuration file")
+        if ext in EXT_TYPE:
+            cat = EXT_TYPE[ext]
+            return Classification(cat, 85, f"{cat.value} file ({ext})")
         if ext in AMBIGUOUS_SAVE_EXTS:
             return Classification(Category.SAVE, 45, f"possible save data ({ext})")
-        if lower[:2] in (["documents", "my games"],) or lower[:1] == ["saved games"]:
+        if in_prefix and (lower[:2] == ["documents", "my games"] or lower[:1] == ["saved games"]):
             return Classification(Category.SAVE, 55, "inside Documents/My Games or Saved Games")
         return Classification(Category.UNKNOWN, 0, "no matching rule")
 
@@ -147,21 +184,25 @@ class FileClassifier:
         Returned relative to the prefix dir (same form as ``relative_path``).
         """
         full = PurePosixPath(relative_path).parts
-        user_parts = PurePosixPath(user_relative(relative_path)).parts
-        offset = len(full) - len(user_parts) if full[:4] == USER_PREFIX else None
         dirs = full[:-1]
+        if full[:4] == USER_PREFIX:
+            offset, in_prefix = 4, True          # relative to steamuser
+        elif full[:2] == ("pfx", "drive_c"):
+            return "/".join(dirs)                # elsewhere in drive_c: just the parent
+        else:
+            offset, in_prefix = 0, False         # user-added folder: relative to its root
 
-        def cut(n_user_parts: int) -> str:
-            return "/".join(full[: offset + n_user_parts])
+        def cut(n_parts: int) -> str:
+            return "/".join(full[: offset + n_parts])
 
-        if offset is not None:
-            lower = [p.lower() for p in user_parts[:-1]]
-            for i, d in enumerate(lower[:-1]):
-                if d == "saved" and lower[i + 1] in {"savegames", "config"}:
-                    return cut(i + 2)
-            for i, d in enumerate(lower):
-                if d in SAVE_DIRS and not (i == 0 and d == "saved games"):
-                    return cut(i + 1)
+        lower = [p.lower() for p in full[offset:-1]]
+        for i, d in enumerate(lower[:-1]):
+            if d == "saved" and lower[i + 1] in {"savegames", "config"}:
+                return cut(i + 2)
+        for i, d in enumerate(lower):
+            if d in SAVE_DIRS and not (in_prefix and i == 0 and d == "saved games"):
+                return cut(i + 1)
+        if in_prefix:
             if len(lower) >= 4 and lower[:2] == ["appdata", "locallow"]:
                 return cut(4)
             if len(lower) >= 3 and lower[:2] == ["documents", "my games"]:

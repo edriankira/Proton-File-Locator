@@ -1,4 +1,4 @@
-"""Read-only metadata scanner for a Proton prefix.
+"""Read-only metadata scanner for a Proton prefix or any other folder.
 
 The scanner never opens files for writing and never changes timestamps.
 Symlinks are recorded as entries; they are only descended into when they
@@ -59,14 +59,22 @@ class PrefixScanner:
         ignore_patterns: list[str] | None = None,
         cancel_event: threading.Event | None = None,
         progress: Callable[[int, str], None] | None = None,
+        exclude_dirs: list[str] | None = None,
     ):
+        """scope: 'user' (drive_c/users), 'drive_c' (all but drive_c/windows) or 'folder' (whole tree).
+
+        ``exclude_dirs`` are skipped wherever they appear (e.g. this app's own backup folder).
+        """
         self.scope = scope
+        self.exclude_dirs = {os.path.realpath(d) for d in (exclude_dirs or [])}
         self.follow_internal_symlinks = follow_internal_symlinks
         self.ignore_patterns = ignore_patterns or []
         self.cancel_event = cancel_event
         self.progress = progress
 
     def scan_roots(self, prefix_path: Path) -> list[Path]:
+        if self.scope == "folder":
+            return [prefix_path]
         if self.scope == "drive_c":
             return [prefix_path / DRIVE_C_REL]
         roots = [prefix_path / STEAMUSER_REL / d for d in PRIORITY_DIRS]
@@ -134,6 +142,8 @@ class PrefixScanner:
                         is_dir = stat.S_ISDIR(st.st_mode)
                         if not is_dir and not stat.S_ISREG(st.st_mode):
                             continue  # sockets, fifos, devices
+                        if is_dir and self.exclude_dirs and os.path.realpath(entry.path) in self.exclude_dirs:
+                            continue
                         entries[rel] = FileEntry(rel, is_dir, 0 if is_dir else st.st_size, st.st_mtime, st.st_ino)
                         count += 1
                         if is_dir:

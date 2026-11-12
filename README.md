@@ -1,7 +1,8 @@
 # Proton File Locator
 
-A desktop app for Steam Deck / SteamOS that finds where Proton games keep their save files, lets you
-confirm which folders matter, creates convenient symlinks to them, and makes real backup copies.
+A desktop app for Steam Deck / SteamOS that finds where Proton games keep their save files, and
+tracks changes in any other folder you add. You confirm which folders matter; it creates convenient
+symlinks to them and makes real backup copies.
 
 It is **non-destructive by default**: scanning is read-only, nothing is linked, copied, moved or deleted
 without an explicit confirmation, and existing files are never overwritten.
@@ -15,6 +16,10 @@ without an explicit confirmation, and existing files are never overwritten.
 - **Scanner** — metadata-only scan of `drive_c/users` (or all of `drive_c` except `windows/`).
   It records symlinks without following them out of the prefix, and visits each directory once,
   so symlink loops are harmless.
+- **Any folder** — besides Proton prefixes, add any folder (Documents, Downloads, emulator or
+  non-Steam game folders) on the **Folders** page. It is scanned, compared, watched, linked and backed up
+  exactly like a prefix. Wine/Windows-specific rules only apply inside prefixes. The app's own symlink and
+  backup folders are always skipped, and system trees (`/proc`, `/usr`, ...) are refused.
 - **Change detection** — compares each scan against the previous one: new files and folders, modified
   files (size or mtime), deleted files, and renames (same inode and size). Optional SHA-256 hashing,
   for changed files only.
@@ -22,8 +27,10 @@ without an explicit confirmation, and existing files are never overwritten.
   categories from the folder structure as well as the extension, so extensionless and custom-format
   saves still get picked up. Recognises Unreal `Saved/SaveGames`, Unity `AppData/LocalLow/<Company>/<Product>`,
   `Documents/My Games/<Game>`, `Saved Games/<Game>`, and shader/DXVK caches.
-  Suggestions are grouped into **candidate folders** with a confidence score.
-- **Save Manager** — you mark folders as Game Save / Configuration / Profile / Other.
+  Outside game data, files are typed as documents, images, video, audio, archives, code or programs.
+  Suggestions are grouped into **candidate folders** with a confidence score. In your own folders a
+  folder's type is what most of its files are.
+- **Managed Folders** — you mark folders as Game Save / Configuration / Profile / Files / Other.
 - **Symlink Manager** — a preview dialog shows the source, destination, game, Proton ID, link type and any
   conflicts. The link is created only after you confirm. It detects broken, missing and redirected links,
   can recreate them (after confirmation again), and removing a link only ever unlinks the link itself.

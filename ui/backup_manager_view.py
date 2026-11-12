@@ -4,47 +4,64 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QMessageBox, QVBoxLayout, QWidget
 
 from ui.context import AppContext
 from ui.dialogs.confirm_dialog import confirm
 from ui.save_manager_view import warn_if_running
-from ui.widgets import DataTable, button, button_row, item, open_folder, page_header, show_error
-from utils.filesystem import format_ts, human_size
+from ui.widgets import DataTable, DetailPanel, button, item, open_folder, page_header, path_label, show_error
+from utils.filesystem import format_ts, format_when, human_size
 
-STATUS_COLORS = {"ok": "ok", "unstable": "warn", "invalid": "danger", "missing": "danger"}
+STATUS = {"ok": ("Verified", "ok"), "unstable": ("Unstable", "warn"), "invalid": ("Damaged", "danger"),
+          "missing": ("Missing", "danger")}
 
 
 class BackupManagerView(QWidget):
     def __init__(self, ctx: AppContext):
         super().__init__()
         self.ctx = ctx
+        self._names: dict[int, str] = {}
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
+        self.create_btn = button("Back up now", self.create, "primary", "backup")
         lay.addWidget(page_header(
-            "Backup Manager",
-            "Real copies of your save folders. Before any restore, the current save is backed up automatically.",
+            "Backups",
+            "Real copies of your save folders. Restoring always backs up the current save first.",
+            [self.create_btn],
         ))
         row = QHBoxLayout()
-        row.addWidget(QLabel("Save folder:"))
         self.location = QComboBox()
-        self.location.setMinimumWidth(420)
-        self.location.currentIndexChanged.connect(self._load_table)
-        row.addWidget(self.location, 1)
-        self.root_label = QLabel()
-        self.root_label.setObjectName("muted")
-        row.addWidget(self.root_label)
+        self.location.setMinimumWidth(380)
+        self.location.currentIndexChanged.connect(self._location_changed)
+        row.addWidget(self.location)
+        self.root_label = path_label()
+        row.addWidget(self.root_label, 1)
         lay.addLayout(row)
 
-        self.table = DataTable(["Date", "Game / folder", "Type", "Size", "Files", "Status", "Note", "Backup path"],
-                               stretch_column=None)
+        self.table = DataTable(
+            ["Date", "Save folder", "Type", "Size", "Files", "Status"],
+            stretch_column=1, widths={0: 180, 2: 140, 3: 100, 4: 70, 5: 120},
+            sort=(0, Qt.DescendingOrder),
+            empty_text="No backups yet.\nBack up a folder from Managed Folders or with “Back up now”.",
+        )
+        self.table.selection_changed.connect(self._selection_changed)
         lay.addWidget(self.table, 1)
-        lay.addLayout(button_row(
-            button("Back up selected folder", self.create, accent=True),
-            button("Validate", self.validate),
-            button("Restore…", self.restore),
-            button("Open backup", self.open),
-            button("Delete…", self.delete, danger=True),
-        ))
+
+        self.detail = DetailPanel("Select a backup.", [
+            button("Restore…", self.restore, "primary", "restore"),
+            button("Verify", self.validate, icon_name="shield"),
+            button("Open folder", self.open, icon_name="folder"),
+            button("Delete…", self.delete, "danger", "trash"),
+        ])
+        lay.addWidget(self.detail)
+        t = self.table
+        t.add_menu_action("Restore…", self.restore, "restore")
+        t.add_menu_action("Verify", self.validate, "shield")
+        t.add_menu_action("Open folder", self.open, "folder")
+        t.add_menu_separator()
+        t.add_menu_action("Delete…", self.delete, "trash")
 
     def select_location(self, location_id: int) -> None:
         self.refresh()
@@ -61,48 +78,62 @@ class BackupManagerView(QWidget):
         self._names = {}
         for loc in self.ctx.db.list_save_locations():
             p = prefixes.get(loc.prefix_id)
-            name = f"{p.display_name if p else '?'} – {loc.label or Path(loc.folder_path).name}"
+            name = f"{p.display_name if p else '?'} — {loc.label or Path(loc.folder_path).name}"
             self._names[loc.id] = name
             self.location.addItem(name, loc.id)
         idx = self.location.findData(current)
         self.location.setCurrentIndex(max(idx, 0))
         self.location.blockSignals(False)
-        self.root_label.setText(f"Backups stored in: {self.ctx.backups.backup_root}")
-        self._load_table()
+        self.root_label.setText(f"Stored in {self.ctx.backups.backup_root}")
+        self._location_changed()
 
-    def _load_table(self) -> None:
+    def _location_changed(self) -> None:
         loc_id = self.location.currentData()
+        self.create_btn.setEnabled(loc_id is not None)
+        self.create_btn.setToolTip("" if loc_id else "Choose a save folder first")
         rows = []
         for b in self.ctx.db.list_backups(loc_id):
+            text, tone = STATUS.get(b.status, (b.status, "muted"))
             rows.append((b, [
-                item(format_ts(b.backup_date), b.backup_date),
+                item(format_when(b.backup_date), b.backup_date, bold=True, tooltip=format_ts(b.backup_date)),
                 item(self._names.get(b.save_location_id, Path(b.source_path).name)),
-                item("before restore" if b.kind == "pre_restore" else "manual"),
-                item(human_size(b.backup_size), b.backup_size),
-                item(b.file_count, b.file_count),
-                item(b.status, color=STATUS_COLORS.get(b.status)),
-                item(b.note or ""),
-                item(b.backup_path),
+                item("Pre-restore" if b.kind == "pre_restore" else "Manual",
+                     chip="accent" if b.kind == "pre_restore" else "muted"),
+                item(human_size(b.backup_size), b.backup_size, color="muted"),
+                item(b.file_count, b.file_count, color="muted"),
+                item(text, chip=tone),
             ]))
         self.table.set_rows(rows)
-        self.table.resize_columns(400)
+
+    def _selection_changed(self) -> None:
+        sel = self.table.selected_payloads()
+        if not sel:
+            self.detail.clear()
+            return
+        b = sel[0]
+        if len(sel) > 1:
+            total = sum(x.backup_size for x in sel)
+            self.detail.show_item(f"{len(sel)} backups selected", "", f"{human_size(total)} in total")
+            return
+        info = f"{b.file_count} files · {human_size(b.backup_size)} · created {format_when(b.backup_date)}"
+        info += f"\nRestores to {b.source_path}"
+        if b.note:
+            info += f"\n{b.note}"
+        self.detail.show_item(f"Backup from {format_ts(b.backup_date)[:16]}", b.backup_path, info)
 
     def _backup(self):
-        b = self.table.selected_payload()
-        if b is None:
-            QMessageBox.information(self, "Nothing selected", "Select a backup first.")
-        return b
+        return self.table.selected_payload()
 
     def create(self) -> None:
         loc_id = self.location.currentData()
         if loc_id is None:
-            QMessageBox.information(self, "Choose a folder", "Pick a save folder in the drop-down first.")
             return
         loc = self.ctx.db.get_save_location(loc_id)
         if not warn_if_running(self, self.ctx, loc.prefix_id, "Backing up"):
             return
         self.ctx.run("Creating backup", self.ctx.backups.create_backup, loc_id,
-                     on_result=lambda b: self.ctx.status.emit(f"Backup created: {b.backup_path}"),
+                     on_result=lambda b: self.ctx.notify.emit(
+                         f"Backed up {b.file_count} files ({human_size(b.backup_size)})", "success"),
                      on_error=lambda m: show_error(self, "Backup failed", m))
 
     def validate(self) -> None:
@@ -114,10 +145,10 @@ class BackupManagerView(QWidget):
             if problems:
                 show_error(self, "Backup has problems", "\n".join(problems[:30]))
             else:
-                QMessageBox.information(self, "Backup OK", "All files match the backup manifest.")
+                self.ctx.notify.emit("Backup verified — every file matches its checksum", "success")
 
-        self.ctx.run("Validating backup", self.ctx.backups.validate_backup, b.id, on_result=done,
-                     on_error=lambda m: show_error(self, "Validation failed", m))
+        self.ctx.run("Verifying backup", self.ctx.backups.validate_backup, b.id, on_result=done,
+                     on_error=lambda m: show_error(self, "Verification failed", m))
 
     def restore(self) -> None:
         b = self._backup()
@@ -140,7 +171,7 @@ class BackupManagerView(QWidget):
         def done(result):
             msg = f"Restored to {result.restored_to}."
             if result.safety_backup:
-                msg += f"\nPrevious save kept at:\n{result.safety_backup.backup_path}"
+                msg += f"\n\nYour previous save was kept at:\n{result.safety_backup.backup_path}"
             QMessageBox.information(self, "Restore complete", msg)
 
         self.ctx.run("Restoring backup", self.ctx.backups.restore_backup, b.id, confirmed=True,
@@ -154,7 +185,6 @@ class BackupManagerView(QWidget):
     def delete(self) -> None:
         sel = self.table.selected_payloads()
         if not sel:
-            QMessageBox.information(self, "Nothing selected", "Select one or more backups first.")
             return
         details = "\n".join(f"{format_ts(b.backup_date)}  {human_size(b.backup_size)}  {b.backup_path}" for b in sel)
         if not confirm(self, "Delete backups",
@@ -169,4 +199,6 @@ class BackupManagerView(QWidget):
                 errors.append(f"{b.backup_path}: {exc}")
         if errors:
             show_error(self, "Some backups were not deleted", "\n".join(errors))
+        else:
+            self.ctx.notify.emit(f"Deleted {len(sel)} backup(s)", "success")
         self.ctx.data_changed.emit()

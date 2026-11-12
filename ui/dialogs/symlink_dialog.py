@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout,
+    QWidget,
 )
 
 from managers.symlink_manager import SymlinkManager, SymlinkPlan
-from ui.theme import COLORS
-from ui.widgets import path_label
+from ui.dialogs.base import dialog_layout, fit_height, form_row, new_form
+from ui.theme import COLORS, rgba
+from ui.widgets import button, path_label
 
 
 class SymlinkConfirmDialog(QDialog):
@@ -25,54 +26,52 @@ class SymlinkConfirmDialog(QDialog):
         self.manager = manager
         self.plan = plan
         self.setWindowTitle(title)
-        self.setMinimumWidth(760)
+        self.setMinimumWidth(780)
 
-        lay = QVBoxLayout(self)
-        intro = QLabel(
-            "Review this operation. A symbolic link will be created at the destination, "
-            "pointing to the original save folder. The original folder is not moved or modified.\n"
-            "A symlink is NOT a backup — use the Backup Manager for real copies."
+        lay = dialog_layout(
+            self, title,
+            "A link to the save folder will be created at the destination. The original folder is not moved "
+            "or modified. A symlink is not a backup — use Backups for real copies.",
         )
-        intro.setWordWrap(True)
-        lay.addWidget(intro)
 
-        form = QFormLayout()
-        self.game = QLabel(plan.game_name or "-")
-        self.proton = QLabel(plan.proton_id or "-")
-        self.source = path_label(str(plan.source))
-        self.link_type = QLabel(plan.link_type)
+        form = new_form()
+        form_row(form, "Game", QLabel(f"<b>{plan.game_name or '–'}</b>  ·  Proton ID {plan.proton_id or '–'}"))
+        form_row(form, "Original folder", path_label(str(plan.source)))
         self.dest = QLineEdit(str(plan.destination))
         self.dest.setReadOnly(not editable_destination)
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse)
-        browse.setEnabled(editable_destination)
         dest_row = QHBoxLayout()
         dest_row.addWidget(self.dest, 1)
+        browse = button("Browse…", self._browse, icon_name="folder")
+        browse.setEnabled(editable_destination)
         dest_row.addWidget(browse)
-        form.addRow("Game:", self.game)
-        form.addRow("Proton ID:", self.proton)
-        form.addRow("Original directory:", self.source)
-        form.addRow("Link destination:", dest_row)
-        form.addRow("Link type:", self.link_type)
+        form_row(form, "Link location", dest_row)
+        form_row(form, "Link type", QLabel(plan.link_type))
         lay.addLayout(form)
 
+        self.callout = QFrame()
+        self.callout.setObjectName("callout")
+        cl = QVBoxLayout(self.callout)
+        cl.setContentsMargins(14, 10, 14, 10)
         self.status = path_label()
         self.status.setObjectName("")
-        lay.addWidget(self.status)
+        cl.addWidget(self.status)
+        lay.addWidget(self.callout)
 
-        self.replace = QCheckBox("Replace the existing symlink at the destination (only the link is replaced)")
+        self.replace = QCheckBox("Replace the existing symlink (only the link is replaced, never a folder)")
         self.replace.toggled.connect(self._update_buttons)
         lay.addWidget(self.replace)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         self.ok = buttons.addButton("Create symlink", QDialogButtonBox.AcceptRole)
-        self.ok.setProperty("accent", True)
+        self.ok.setProperty("kind", "primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        lay.addStretch(1)
         lay.addWidget(buttons)
 
         self.dest.editingFinished.connect(self._replan)
         self._render()
+        fit_height(self)
 
     @property
     def replace_existing(self) -> bool:
@@ -93,18 +92,23 @@ class SymlinkConfirmDialog(QDialog):
 
     def _render(self) -> None:
         p = self.plan
-        lines = []
-        for e in p.errors:
-            lines.append(f"<span style='color:{COLORS['danger']}'>✖ {e}</span>")
-        for c in p.conflicts:
-            lines.append(f"<span style='color:{COLORS['warn']}'>⚠ Conflict: {c}</span>")
-        for w in p.warnings:
-            lines.append(f"<span style='color:{COLORS['warn']}'>⚠ {w}</span>")
+        lines = [f"✖  {e}" for e in p.errors]
+        lines += [f"⚠  {c}" for c in p.conflicts]
+        lines += [f"⚠  {w}" for w in p.warnings]
+        if p.errors:
+            tone = "danger"
+        elif p.conflicts or p.warnings:
+            tone = "warn"
+        else:
+            tone = "ok"
+            lines.append("✔  Ready — no conflicts at the destination.")
         if p.parents_to_create:
-            lines.append("Folders that will be created: " + ", ".join(str(x) for x in p.parents_to_create))
-        if not lines:
-            lines.append(f"<span style='color:{COLORS['ok']}'>✔ No conflicts detected.</span>")
-        self.status.setText("<br>".join(lines))
+            lines.append(f"New folder(s) will be created up to {p.parents_to_create[-1]}")
+        self.status.setText("\n".join(lines))
+        color = COLORS[tone]
+        self.status.setStyleSheet(f"color: {color};")
+        self.callout.setStyleSheet(
+            f"QFrame#callout {{ background: {rgba(color, .10)}; border: 1px solid {rgba(color, .35)}; }}")
         self.replace.setVisible(p.existing_symlink)
         if not p.existing_symlink:
             self.replace.setChecked(False)

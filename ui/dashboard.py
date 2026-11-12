@@ -1,12 +1,20 @@
-"""Dashboard: counts and recent scan activity."""
+"""Dashboard: counts, guided workflow and recent scan activity."""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ui.context import AppContext
-from ui.widgets import DataTable, StatCard, button, button_row, item, page_header
-from utils.filesystem import format_ts
+from ui.widgets import DataTable, StatCard, button, card, item, page_header, section_title
+from utils.filesystem import format_when
+
+STEPS = [
+    ("Scan", "Record a baseline of your games and folders."),
+    ("Use", "Play a game or work with your files as usual."),
+    ("Review", "Rescan, then check new folders in Detected Files."),
+    ("Protect", "Manage the folder, then link and back it up."),
+]
 
 
 class DashboardView(QWidget):
@@ -14,38 +22,66 @@ class DashboardView(QWidget):
         super().__init__()
         self.ctx = ctx
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
         lay.addWidget(page_header(
-            "Dashboard",
-            "Workflow: scan to record a baseline → play your game → scan again → review new files "
-            "under Detected Files → mark real save folders → link and back them up.",
+            "Dashboard", "Find where games and apps keep their files, track any folder, and keep it all safe.",
+            [button("Scan everything", self.scan_all, "primary", "scan")],
         ))
 
         grid = QGridLayout()
+        grid.setSpacing(12)
         self.cards = {
-            "prefixes": StatCard("Proton prefixes"),
-            "saves": StatCard("Save folders"),
-            "configs": StatCard("Config folders"),
-            "links": StatCard("Symlinks"),
-            "backups": StatCard("Backups"),
-            "last": StatCard("Last scan"),
+            "prefixes": StatCard("Proton prefixes", "library", "accent"),
+            "folders": StatCard("Your folders", "folder", "warn"),
+            "managed": StatCard("Managed folders", "save", "ok"),
+            "links": StatCard("Symlinks", "link", "accent"),
+            "backups": StatCard("Backups", "backup", "ok"),
+            "last": StatCard("Last scan", "clock", "muted"),
         }
-        for i, card in enumerate(self.cards.values()):
-            grid.addWidget(card, i // 3, i % 3)
+        for i, c in enumerate(self.cards.values()):
+            grid.addWidget(c, i // 3, i % 3)
         lay.addLayout(grid)
 
-        lay.addLayout(button_row(
-            button("Scan all prefixes", self.scan_all, accent=True),
-            button("Review detected files", lambda: ctx.navigate.emit("detected")),
-            button("Save Manager", lambda: ctx.navigate.emit("saves")),
-        ))
+        steps_card, sl = card(QHBoxLayout)
+        sl.setSpacing(18)
+        self.step_labels = []
+        for n, (title, text) in enumerate(STEPS, 1):
+            col = QHBoxLayout()
+            col.setSpacing(10)
+            num = QLabel(str(n))
+            num.setObjectName("stepNum")
+            num.setAlignment(Qt.AlignCenter)
+            col.addWidget(num, 0, Qt.AlignTop)
+            t = QVBoxLayout()
+            t.setSpacing(2)
+            head = QLabel(f"<b>{title}</b>")
+            body = QLabel(text)
+            body.setObjectName("muted")
+            body.setWordWrap(True)
+            t.addWidget(head)
+            t.addWidget(body)
+            t.addStretch(1)
+            col.addLayout(t, 1)
+            sl.addLayout(col, 1)
+        lay.addWidget(steps_card)
 
-        self.monitor_label = QLabel()
-        self.monitor_label.setObjectName("muted")
-        lay.addWidget(self.monitor_label)
-
-        lay.addWidget(QLabel("<b>Recent scans with changes</b>"))
-        self.recent = DataTable(["Date", "Game", "Proton ID", "Trigger", "New", "Modified", "Deleted"], stretch_column=1)
-        lay.addWidget(self.recent, 1)
+        activity, al = card()
+        head = QHBoxLayout()
+        head.addWidget(section_title("Recent changes"))
+        head.addStretch(1)
+        head.addWidget(button("Review detected files", lambda: ctx.navigate.emit("detected"), "ghost", "search"))
+        al.addLayout(head)
+        self.recent = DataTable(
+            ["Location", "When", "Trigger", "New", "Modified", "Deleted"], stretch_column=0,
+            widths={1: 150, 2: 110, 3: 80, 4: 90, 5: 80},
+            empty_text="No changes detected yet. Scan, play a game or use your files, then scan again.",
+            sort=(1, Qt.DescendingOrder),
+        )
+        self.recent.setStyleSheet("QTableView { border: none; }")
+        self.recent.doubleClicked.connect(lambda _: ctx.navigate.emit("detected"))
+        al.addWidget(self.recent)
+        lay.addWidget(activity, 1)
 
     def scan_all(self) -> None:
         def work(progress, cancel_event):
@@ -55,8 +91,9 @@ class DashboardView(QWidget):
         def done(reports):
             changed = [r for r in reports if not r.changes.is_empty and not r.is_baseline]
             baselines = sum(r.is_baseline for r in reports)
-            self.ctx.status.emit(
-                f"Scanned {len(reports)} prefixes: {len(changed)} with changes, {baselines} new baselines"
+            self.ctx.notify.emit(
+                f"Scanned {len(reports)} prefixes · {len(changed)} with changes · {baselines} new baselines",
+                "success",
             )
 
         self.ctx.run("Scanning all prefixes", work, on_result=done, with_progress=True, cancellable=True)
@@ -64,40 +101,28 @@ class DashboardView(QWidget):
     def refresh(self) -> None:
         db = self.ctx.db
         locs = db.list_save_locations()
-        self.cards["prefixes"].set(len(db.list_prefixes()))
-        self.cards["saves"].set(sum(1 for l in locs if l.category == "save"))
-        self.cards["configs"].set(sum(1 for l in locs if l.category == "config"))
+        self.cards["prefixes"].set(len(db.list_prefixes(kind="proton")))
+        self.cards["folders"].set(len(db.list_prefixes(kind="folder")))
+        self.cards["managed"].set(len(locs))
         self.cards["links"].set(len(db.list_symlinks()))
         self.cards["backups"].set(len(db.list_backups()))
-        last = db.last_scan_time()
-        self.cards["last"].set(format_ts(last)[5:16] if last else "never")
-
-        s = self.ctx.settings
-        modes = []
-        if s.auto_monitor:
-            modes.append("automatic folder monitoring")
-        if s.process_monitor:
-            modes.append("game launch/exit monitoring")
-        self.monitor_label.setText(
-            "Active: " + " and ".join(modes) if modes else "Monitoring is off (manual scanning). Enable it in Settings."
-        )
+        self.cards["last"].set(format_when(db.last_scan_time()))
 
         prefixes = {p.id: p for p in db.list_prefixes(include_missing=True)}
         rows = []
         for h in db.list_scan_history(limit=300):
-            if h.is_baseline or not (h.new_files + h.new_dirs + h.modified_files + h.deleted_files + h.renamed_files):
+            new = h.new_files + h.new_dirs
+            if h.is_baseline or not (new + h.modified_files + h.deleted_files + h.renamed_files):
                 continue
             p = prefixes.get(h.prefix_id)
             rows.append((h, [
-                item(format_ts(h.scan_date), h.scan_date),
-                item(p.display_name if p else "?"),
-                item(p.proton_id if p else "?"),
-                item(h.trigger),
-                item(h.new_files + h.new_dirs, h.new_files + h.new_dirs),
-                item(h.modified_files, h.modified_files),
-                item(h.deleted_files, h.deleted_files),
+                item(p.display_name if p else "?", bold=True),
+                item(format_when(h.scan_date), h.scan_date),
+                item(h.trigger, chip="muted"),
+                item(f"+{new}" if new else "", new, chip="ok"),
+                item(h.modified_files or "", h.modified_files, chip="warn"),
+                item(h.deleted_files or "", h.deleted_files, chip="danger"),
             ]))
             if len(rows) >= 50:
                 break
         self.recent.set_rows(rows)
-        self.recent.resize_columns()

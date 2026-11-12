@@ -30,10 +30,24 @@ class ProtonPrefix:
     file_count: int
     monitored: int
     present: int
+    install_dir: str | None = None
+    kind: str = "proton"  # 'proton' (discovered prefix) or 'folder' (added by the user)
+
+    @property
+    def is_folder(self) -> bool:
+        return self.kind == "folder"
 
     @property
     def display_name(self) -> str:
-        return self.game_name or f"Unknown ({self.proton_id})"
+        if self.game_name:
+            return self.game_name
+        if self.is_folder:
+            return self.prefix_path.rstrip("/").rsplit("/", 1)[-1] or self.prefix_path
+        return f"Unknown ({self.proton_id})"
+
+    @property
+    def install_folder_name(self) -> str | None:
+        return self.install_dir.rstrip("/").rsplit("/", 1)[-1] if self.install_dir else None
 
 
 @dataclass

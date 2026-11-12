@@ -1,26 +1,31 @@
-"""Save Manager: folders the user has confirmed, with link/backup actions."""
+"""Managed Folders: folders the user has confirmed, with link/backup actions."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
-from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QMessageBox, QVBoxLayout, QWidget
 
 from core.file_classifier import user_relative
 from core.process_monitor import find_running_games
 from managers.symlink_manager import SymlinkError
 from ui.context import AppContext
 from ui.dialogs.confirm_dialog import confirm
-from ui.dialogs.mark_folder_dialog import LABELS, MarkFolderDialog
+from ui.dialogs.mark_folder_dialog import MarkFolderDialog
 from ui.dialogs.symlink_dialog import SymlinkConfirmDialog
+from ui.icons import icon
+from ui.theme import COLORS
 from ui.widgets import (
-    DataTable, button, button_row, copy_to_clipboard, item, open_folder, page_header, path_label, show_error,
+    DataTable, DetailPanel, SearchField, button, copy_to_clipboard, item, open_folder, page_header, show_error,
 )
-from utils.filesystem import folder_stats, format_ts, human_size
+from utils.filesystem import folder_stats, format_ts, format_when, human_size
+
+TYPE_TONES = {"save": "ok", "config": "warn", "profile": "accent", "files": "info", "other": "muted"}
+SHORT_TYPES = {"save": "Save", "config": "Config", "profile": "Profile", "files": "Files", "other": "Other"}
 
 
 def game_running_in(prefix_path: str) -> bool:
-    import os
     try:
         return os.path.realpath(prefix_path) in find_running_games()
     except Exception:
@@ -44,71 +49,120 @@ class SaveManagerView(QWidget):
     def __init__(self, ctx: AppContext):
         super().__init__()
         self.ctx = ctx
+        self._stats: dict[int, object] = {}
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
         lay.addWidget(page_header(
-            "Save Manager",
-            "Folders you confirmed as saves, configs or profiles. Create symlinks for convenient access "
-            "and real backup copies for safety.",
+            "Managed Folders",
+            "Folders you chose to keep track of — game saves, configs or any files. Link them for easy access; "
+            "back them up for safety.",
+            [button("Find folders", lambda: ctx.navigate.emit("detected"), "ghost", "search")],
         ))
-        self.table = DataTable(["Game", "Proton ID", "Label", "Type", "Files", "Size", "Last modified",
-                                "Symlinks", "Backups", "Folder"], stretch_column=None)
-        self.table.selectionModel().selectionChanged.connect(self._selected_changed)
+        row = QHBoxLayout()
+        self.search = SearchField("Search managed folders")
+        self.search.textChanged.connect(lambda t: self.table.proxy.setFilterFixedString(t))
+        row.addWidget(self.search, 1)
+        self.count = QLabel()
+        self.count.setObjectName("muted")
+        row.addWidget(self.count)
+        lay.addLayout(row)
+
+        self.table = DataTable(
+            ["Name", "Location", "Type", "Files", "Size", "Last modified", "Linked", "Backups"],
+            stretch_column=0, widths={1: 210, 2: 110, 3: 70, 4: 90, 5: 140, 6: 90, 7: 100},
+            empty_text="No managed folders yet.\nPick one under Detected Files → Candidate folders, "
+                       "or browse a game or folder from Proton Library / Folders.",
+        )
+        self.table.selection_changed.connect(self._selection_changed)
+        self.table.doubleClicked.connect(lambda _: self.open())
         lay.addWidget(self.table, 1)
-        self.path = path_label()
-        lay.addWidget(self.path)
-        lay.addLayout(button_row(
-            button("Create symlink…", self.create_symlink, accent=True),
-            button("Create backup", self.create_backup, accent=True),
-            button("Backup history", self.backup_history),
-            button("Open folder", self.open),
-            button("Copy path", self.copy_path),
-            button("Edit…", self.edit),
-            button("Stop managing", self.unmark, danger=True,
-                   tooltip="Remove from this list. No files are touched."),
-        ))
+
+        more = button("More", icon_name="chevron-down")
+        menu = QMenu(more)
+        for text, slot, icon_name in (
+            ("Backup history", self.backup_history, "clock"), ("Copy path", self.copy_path, "copy"),
+            ("Edit name / type…", self.edit, "edit"), (None, None, None),
+            ("Stop managing…", self.unmark, "x"),
+        ):
+            if text is None:
+                menu.addSeparator()
+            else:
+                menu.addAction(icon(icon_name, COLORS["text"], 18), text, slot)
+        more.setMenu(menu)
+        self.detail = DetailPanel("Select a managed folder.", [
+            button("Back up now", self.create_backup, "primary", "backup"),
+            button("Create symlink…", self.create_symlink, icon_name="link"),
+            button("Open folder", self.open, icon_name="folder"),
+            more,
+        ])
+        lay.addWidget(self.detail)
+
+        t = self.table
+        t.add_menu_action("Back up now", self.create_backup, "backup")
+        t.add_menu_action("Create symlink…", self.create_symlink, "link")
+        t.add_menu_action("Open folder", self.open, "folder")
+        t.add_menu_action("Backup history", self.backup_history, "clock")
+        t.add_menu_action("Copy path", self.copy_path, "copy")
+        t.add_menu_action("Edit name / type…", self.edit, "edit")
+        t.add_menu_separator()
+        t.add_menu_action("Stop managing…", self.unmark, "x")
 
     def refresh(self) -> None:
         db = self.ctx.db
         prefixes = {p.id: p for p in db.list_prefixes(include_missing=True)}
-        links: dict[int, int] = {}
-        for l in db.list_symlinks():
-            if l.save_location_id:
-                links[l.save_location_id] = links.get(l.save_location_id, 0) + 1
-        backups: dict[int, int] = {}
+        self._links: dict[int, int] = {}
+        for link in db.list_symlinks():
+            if link.save_location_id and link.status == "ok":
+                self._links[link.save_location_id] = self._links.get(link.save_location_id, 0) + 1
+        self._backups: dict[int, list] = {}
         for b in db.list_backups():
             if b.save_location_id:
-                backups[b.save_location_id] = backups.get(b.save_location_id, 0) + 1
+                self._backups.setdefault(b.save_location_id, []).append(b)
         rows = []
+        self._stats = {}
         for loc in db.list_save_locations():
             p = prefixes.get(loc.prefix_id)
             exists = Path(loc.folder_path).is_dir()
             st = folder_stats(Path(loc.folder_path)) if exists else None
-            rel = user_relative(str(Path(loc.folder_path).relative_to(p.prefix_path))) if p else loc.folder_path
+            self._stats[loc.id] = st
+            n_links = self._links.get(loc.id, 0)
+            n_backups = len(self._backups.get(loc.id, []))
             rows.append((loc, [
+                item(loc.label or Path(loc.folder_path).name, bold=True),
                 item(p.display_name if p else "?"),
-                item(p.proton_id if p else "?"),
-                item(loc.label or ""),
-                item(LABELS.get(loc.category, loc.category)),
+                item(SHORT_TYPES.get(loc.category, loc.category), chip=TYPE_TONES.get(loc.category, "muted")),
                 item(st.file_count if st else "missing", st.file_count if st else -1,
-                     color=None if exists else "danger"),
-                item(human_size(st.total_size) if st else "-", st.total_size if st else 0),
-                item(format_ts(st.latest_mtime) if st else "-", st.latest_mtime if st else 0),
-                item(links.get(loc.id, 0), links.get(loc.id, 0)),
-                item(backups.get(loc.id, 0), backups.get(loc.id, 0)),
-                item(rel, tooltip=loc.folder_path),
+                     color="muted" if exists else "danger"),
+                item(human_size(st.total_size) if st else "–", st.total_size if st else 0, color="muted"),
+                item(format_when(st.latest_mtime) if st else "–", st.latest_mtime if st else 0, color="muted"),
+                item("Yes" if n_links else "", n_links, chip="accent"),
+                item(n_backups or "", n_backups, chip="ok"),
             ]))
         self.table.set_rows(rows)
-        self.table.resize_columns(420)
+        self.count.setText(f"{len(rows)} folders")
 
-    def _selected_changed(self) -> None:
-        loc = self.table.selected_payload()
-        self.path.setText(loc.folder_path if loc else "")
-
-    def _loc(self):
+    def _selection_changed(self) -> None:
         loc = self.table.selected_payload()
         if loc is None:
-            QMessageBox.information(self, "Nothing selected", "Select a save folder first.")
-        return loc
+            self.detail.clear()
+            return
+        p = self.ctx.db.get_prefix(loc.prefix_id)
+        st = self._stats.get(loc.id)
+        backups = self._backups.get(loc.id, [])
+        parts = []
+        if st:
+            parts.append(f"{st.file_count} files · {human_size(st.total_size)} · modified {format_when(st.latest_mtime)}")
+        else:
+            parts.append("Folder is missing")
+        parts.append(f"{self._links.get(loc.id, 0)} symlink(s)")
+        parts.append(f"last backup {format_when(backups[0].backup_date)}" if backups else "never backed up")
+        rel = user_relative(str(Path(loc.folder_path).relative_to(p.prefix_path))) if p else ""
+        title = f"{loc.label or Path(loc.folder_path).name} — {p.display_name if p else '?'}"
+        self.detail.show_item(title, loc.folder_path, " · ".join(parts) + (f"\n{rel}" if rel else ""))
+
+    def _loc(self):
+        return self.table.selected_payload()
 
     def create_symlink(self) -> None:
         loc = self._loc()
@@ -117,7 +171,6 @@ class SaveManagerView(QWidget):
         plan = self.ctx.symlinks.plan_for_location(loc)
         dlg = SymlinkConfirmDialog(self, self.ctx.symlinks, plan)
         if not dlg.exec():
-            self.ctx.status.emit("Symlink creation cancelled")
             return
         try:
             link = self.ctx.symlinks.execute(dlg.plan, confirmed=True,
@@ -125,7 +178,7 @@ class SaveManagerView(QWidget):
         except (SymlinkError, OSError) as exc:
             show_error(self, "Symlink not created", str(exc))
             return
-        self.ctx.status.emit(f"Symlink created: {link.destination_path} → {link.source_path}")
+        self.ctx.notify.emit(f"Symlink created at {link.destination_path}", "success")
         self.ctx.data_changed.emit()
 
     def create_backup(self) -> None:
@@ -140,12 +193,12 @@ class SaveManagerView(QWidget):
             return
 
         def done(b):
-            msg = f"Backup created: {b.backup_path} ({human_size(b.backup_size)}, {b.file_count} files)"
             if b.status == "unstable":
                 QMessageBox.warning(self, "Backup may be inconsistent",
                                     "Files changed while copying – the game may have been running.\n"
                                     "The backup was kept and marked 'unstable'. Close the game and back up again.")
-            self.ctx.status.emit(msg)
+            else:
+                self.ctx.notify.emit(f"Backed up {b.file_count} files ({human_size(b.backup_size)})", "success")
             self._offer_retention(loc.id)
 
         self.ctx.run("Creating backup", self.ctx.backups.create_backup, loc.id, on_result=done,
@@ -184,7 +237,7 @@ class SaveManagerView(QWidget):
         loc = self._loc()
         if loc:
             copy_to_clipboard(loc.folder_path)
-            self.ctx.status.emit("Path copied")
+            self.ctx.notify.emit("Path copied", "info")
 
     def edit(self) -> None:
         loc = self._loc()
@@ -201,7 +254,7 @@ class SaveManagerView(QWidget):
         if not loc:
             return
         if confirm(self, "Stop managing folder",
-                   "Remove this folder from the Save Manager? No files, symlinks or backups are deleted.",
+                   "Remove this folder from Managed Folders? No files, symlinks or backups are deleted.",
                    loc.folder_path, confirm_text="Remove from list"):
             self.ctx.saves.unmark(loc.id)
             self.ctx.data_changed.emit()

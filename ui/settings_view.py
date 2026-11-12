@@ -4,31 +4,34 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from core.proton_detector import find_library_dirs
 from ui.context import AppContext
 from ui.theme import apply_theme
-from ui.widgets import button, button_row, page_header
+from ui.widgets import button, button_row, card, page_header, path_label, section_title
 from utils.path_validator import paths_overlap
 
 
 class PathListEditor(QWidget):
-    def __init__(self, hint: str):
+    def __init__(self, hint: str, empty: str):
         super().__init__()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
         self.list = QListWidget()
-        self.list.setMaximumHeight(110)
+        self.list.setFixedHeight(92)
+        self.list.setToolTip(empty)
         lay.addWidget(self.list)
-        add = QPushButton("Add folder…")
-        add.clicked.connect(lambda: self._add(hint))
-        rem = QPushButton("Remove")
-        rem.clicked.connect(lambda: [self.list.takeItem(self.list.row(i)) for i in self.list.selectedItems()])
-        lay.addLayout(button_row(add, rem))
+        lay.addLayout(button_row(
+            button("Add folder…", lambda: self._add(hint), icon_name="plus"),
+            button("Remove", lambda: [self.list.takeItem(self.list.row(i)) for i in self.list.selectedItems()],
+                   "ghost", "x"),
+        ))
 
     def _add(self, hint: str) -> None:
         folder = QFileDialog.getExistingDirectory(self, hint, str(Path.home()))
@@ -46,15 +49,13 @@ class PathListEditor(QWidget):
 def path_picker(edit: QLineEdit, title: str) -> QHBoxLayout:
     row = QHBoxLayout()
     row.addWidget(edit, 1)
-    b = QPushButton("Browse…")
 
     def pick():
         folder = QFileDialog.getExistingDirectory(None, title, edit.text() or str(Path.home()))
         if folder:
             edit.setText(folder)
 
-    b.clicked.connect(pick)
-    row.addWidget(b)
+    row.addWidget(button("Browse…", pick, icon_name="folder"))
     return row
 
 
@@ -62,7 +63,26 @@ def spin(lo: int, hi: int, suffix: str = "") -> QSpinBox:
     s = QSpinBox()
     s.setRange(lo, hi)
     s.setSuffix(suffix)
+    s.setFixedWidth(200)
     return s
+
+
+def section(title: str, subtitle: str = "") -> tuple[QWidget, QFormLayout]:
+    frame, lay = card()
+    lay.setSpacing(10)
+    lay.addWidget(section_title(title))
+    if subtitle:
+        s = QLabel(subtitle)
+        s.setObjectName("muted")
+        s.setWordWrap(True)
+        lay.addWidget(s)
+    form = QFormLayout()
+    form.setLabelAlignment(Qt.AlignLeft)
+    form.setHorizontalSpacing(18)
+    form.setVerticalSpacing(12)
+    form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+    lay.addLayout(form)
+    return frame, form
 
 
 class SettingsView(QWidget):
@@ -70,100 +90,98 @@ class SettingsView(QWidget):
         super().__init__()
         self.ctx = ctx
         outer = QVBoxLayout(self)
-        outer.addWidget(page_header("Settings"))
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(14)
+        outer.addWidget(page_header(
+            "Settings", "Where to look for games, where links and backups go, and how scanning works.",
+            [button("Revert", self.refresh, "ghost", "restore"),
+             button("Save settings", self.save, "primary", "check")],
+        ))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body = QWidget()
         lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setSpacing(14)
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
 
-        # Libraries
-        g = QGroupBox("Steam libraries and Proton prefixes")
-        f = QFormLayout(g)
-        self.detected = QLabel()
-        self.detected.setWordWrap(True)
-        self.detected.setObjectName("muted")
-        f.addRow("Detected libraries:", self.detected)
-        self.steam_roots = PathListEditor("Choose a Steam folder (containing steamapps) or a steamapps folder")
-        f.addRow("Extra Steam folders:", self.steam_roots)
-        self.manual_dirs = PathListEditor("Choose a compatdata folder, a prefix folder, or a pfx folder")
-        f.addRow("Extra prefix folders:", self.manual_dirs)
-        lay.addWidget(g)
+        frame, f = section("Steam libraries", "Libraries are read from Steam automatically. "
+                                              "Add folders only if a game lives somewhere unusual.")
+        self.detected = path_label()
+        f.addRow("Detected", self.detected)
+        self.steam_roots = PathListEditor("Choose a Steam folder (containing steamapps) or a steamapps folder",
+                                          "Extra Steam folders")
+        f.addRow("Extra Steam folders", self.steam_roots)
+        self.manual_dirs = PathListEditor("Choose a compatdata folder, a prefix folder, or a pfx folder",
+                                          "Extra prefix folders")
+        f.addRow("Extra prefix folders", self.manual_dirs)
+        lay.addWidget(frame)
 
-        # Folders
-        g = QGroupBox("Destinations")
-        f = QFormLayout(g)
+        frame, f = section("Links and backups", "Kept in separate folders so a backup can never end up "
+                                                "inside a game prefix through a symlink.")
         self.symlink_root = QLineEdit()
-        f.addRow("Default symlink folder:", path_picker(self.symlink_root, "Symlink folder"))
+        f.addRow("Symlink folder", path_picker(self.symlink_root, "Symlink folder"))
         self.backup_root = QLineEdit()
-        f.addRow("Backup folder:", path_picker(self.backup_root, "Backup folder"))
+        f.addRow("Backup folder", path_picker(self.backup_root, "Backup folder"))
         self.retention = spin(0, 1000, " backups")
         self.retention.setSpecialValueText("Keep all")
-        f.addRow("Keep per save folder:", self.retention)
-        lay.addWidget(g)
+        f.addRow("Keep per folder", self.retention)
+        lay.addWidget(frame)
 
-        # Scanning
-        g = QGroupBox("Scanning")
-        f = QFormLayout(g)
+        frame, f = section("Scanning")
         self.scope = QComboBox()
-        self.scope.addItem("User folders only (drive_c/users) – recommended", "user")
-        self.scope.addItem("All of drive_c except Windows (slower, finds saves in game folders)", "drive_c")
-        f.addRow("Scan scope:", self.scope)
-        self.follow = QCheckBox("Follow symlinks that stay inside the prefix (loops are detected)")
+        self.scope.addItem("User folders only (recommended)", "user")
+        self.scope.addItem("All of drive_c except Windows (slower)", "drive_c")
+        f.addRow("Scope", self.scope)
+        self.follow = QCheckBox("Follow symlinks that stay inside the prefix")
         f.addRow("", self.follow)
-        self.hash = QCheckBox("Compute SHA-256 for new and modified files")
-        self.hash_max = spin(1, 4096, " MB max")
         hr = QHBoxLayout()
+        self.hash = QCheckBox("SHA-256 for new and changed files, up to")
+        self.hash_max = spin(1, 4096, " MB")
         hr.addWidget(self.hash)
         hr.addWidget(self.hash_max)
         hr.addStretch(1)
-        f.addRow("Hashing:", hr)
+        f.addRow("Hashing", hr)
         self.extra_exts = QLineEdit()
-        self.extra_exts.setPlaceholderText("e.g. .slot, .prof (comma separated)")
-        f.addRow("Extra save extensions:", self.extra_exts)
+        self.extra_exts.setPlaceholderText(".slot, .prof")
+        f.addRow("Extra save extensions", self.extra_exts)
         self.ignore = QLineEdit()
-        self.ignore.setPlaceholderText("glob patterns, e.g. *.tmp, */ShaderCache/* (comma separated)")
-        f.addRow("Ignore patterns:", self.ignore)
-        lay.addWidget(g)
+        self.ignore.setPlaceholderText("*.tmp, */ShaderCache/*")
+        f.addRow("Ignore patterns", self.ignore)
+        lay.addWidget(frame)
 
-        # Monitoring
-        g = QGroupBox("Monitoring")
-        f = QFormLayout(g)
-        self.auto = QCheckBox("Watch prefixes marked 'Monitored' in the Proton Library for changes")
-        f.addRow("Automatic:", self.auto)
-        self.debounce = spin(1, 300, " s quiet before rescanning")
-        f.addRow("Debounce:", self.debounce)
+        frame, f = section("Monitoring", "Monitoring only scans and reports. It never links or copies anything.")
+        self.auto = QCheckBox("Watch prefixes marked “Watch” in the Proton Library")
+        f.addRow("Folder changes", self.auto)
+        self.debounce = spin(1, 300, " s")
+        f.addRow("Wait for quiet", self.debounce)
         self.reconcile = spin(1, 1440, " min")
-        f.addRow("Full re-scan every:", self.reconcile)
-        self.process = QCheckBox("Detect game launch/exit and report new files when a game closes")
-        f.addRow("Game sessions:", self.process)
+        f.addRow("Full rescan every", self.reconcile)
+        self.process = QCheckBox("Report new files when a game closes")
+        f.addRow("Game sessions", self.process)
         self.poll = spin(1, 120, " s")
-        f.addRow("Process check every:", self.poll)
-        lay.addWidget(g)
+        f.addRow("Check for games every", self.poll)
+        lay.addWidget(frame)
 
-        # Appearance
-        g = QGroupBox("Appearance")
-        f = QFormLayout(g)
+        frame, f = section("Appearance")
         self.theme = QComboBox()
         for label, value in (("Dark", "dark"), ("Light", "light"), ("Follow system", "system")):
             self.theme.addItem(label, value)
-        f.addRow("Theme:", self.theme)
-        lay.addWidget(g)
+        f.addRow("Theme", self.theme)
+        lay.addWidget(frame)
 
-        self.paths = QLabel()
-        self.paths.setObjectName("muted")
-        self.paths.setWordWrap(True)
-        lay.addWidget(self.paths)
+        frame, f = section("About")
+        self.paths = path_label()
+        f.addRow("Data", self.paths)
+        lay.addWidget(frame)
         lay.addStretch(1)
-
-        outer.addLayout(button_row(button("Save settings", self.save, accent=True),
-                                   button("Revert", self.refresh)))
 
     def refresh(self) -> None:
         s = self.ctx.settings
         libs = find_library_dirs(s.steam_roots)
-        self.detected.setText("\n".join(str(l) for l in libs) or "None found – add your Steam folder below.")
+        self.detected.setText("\n".join(str(lib) for lib in libs) or "None found — add your Steam folder below.")
         self.steam_roots.set_values(s.steam_roots)
         self.manual_dirs.set_values(s.manual_prefix_dirs)
         self.symlink_root.setText(s.symlink_root)
@@ -181,7 +199,7 @@ class SettingsView(QWidget):
         self.process.setChecked(s.process_monitor)
         self.poll.setValue(s.process_poll_seconds)
         self.theme.setCurrentIndex(max(self.theme.findData(s.theme), 0))
-        self.paths.setText(f"Database: {self.ctx.db.path}\nLog file: {getattr(self.ctx, 'log_file', '')}")
+        self.paths.setText(f"Database: {self.ctx.db.path}\nLog: {getattr(self.ctx, 'log_file', '')}")
 
     def save(self) -> None:
         symlink_root = self.symlink_root.text().strip()
@@ -200,6 +218,7 @@ class SettingsView(QWidget):
         s = self.ctx.settings
         roots_changed = (self.steam_roots.values() != s.steam_roots or self.manual_dirs.values() != s.manual_prefix_dirs)
         theme_changed = self.theme.currentData() != s.theme
+        scope_changed = self.scope.currentData() != s.scan_scope
         s.steam_roots = self.steam_roots.values()
         s.manual_prefix_dirs = self.manual_dirs.values()
         s.symlink_root = symlink_root
@@ -222,7 +241,11 @@ class SettingsView(QWidget):
         self.ctx.monitor.apply_settings()
         if theme_changed:
             apply_theme(QApplication.instance(), s.theme)
+            self.ctx.theme_changed.emit()
         if roots_changed:
             self.ctx.run("Discovering Proton prefixes", self.ctx.scans.refresh_prefixes)
-        self.ctx.status.emit("Settings saved")
-        self.refresh()
+        self.ctx.notify.emit(
+            "Settings saved" + (" · the next scan will report newly in-scope files as new" if scope_changed else ""),
+            "success",
+        )
+        self.ctx.data_changed.emit()

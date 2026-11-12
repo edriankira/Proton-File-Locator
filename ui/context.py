@@ -19,6 +19,8 @@ from ui.workers import Worker
 class AppContext(QObject):
     data_changed = Signal()
     status = Signal(str)
+    notify = Signal(str, str)           # message, tone: 'success' | 'error' | 'info' | 'warn'
+    theme_changed = Signal()
     busy_changed = Signal()
     # Monitoring events, re-emitted on the GUI thread.
     auto_scan = Signal(object)          # ScanReport
@@ -56,7 +58,7 @@ class AppContext(QObject):
         self.tasks[worker] = label
         if on_result:
             worker.signals.result.connect(on_result)
-        worker.signals.error.connect(on_error or (lambda msg: self.status.emit(f"{label} failed: {msg}")))
+        worker.signals.error.connect(on_error or (lambda msg: self.notify.emit(f"{label} failed: {msg}", "error")))
         worker.signals.progress.connect(self.status.emit)
 
         def done() -> None:
