@@ -10,9 +10,11 @@ if sys.version_info < (3, 11):
     sys.exit(f"Python 3.11+ is required, found {sys.version.split()[0]}")
 PYCHECK
 
-if [ ! -x "$DIR/.venv/bin/python" ]; then
+# A system update can move Python to a new minor version (e.g. 3.13 -> 3.14). The venv's
+# interpreter then still runs but no longer sees its packages, so rebuild it.
+if ! "$DIR/.venv/bin/python" -m pip --version >/dev/null 2>&1; then
     echo "Creating virtual environment in $DIR/.venv"
-    "$PY" -m venv "$DIR/.venv"
+    "$PY" -m venv --clear "$DIR/.venv"
 fi
 "$DIR/.venv/bin/python" -m pip install --upgrade pip >/dev/null
 "$DIR/.venv/bin/python" -m pip install -r "$DIR/requirements.txt"

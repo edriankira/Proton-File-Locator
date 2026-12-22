@@ -64,6 +64,8 @@ def spin(lo: int, hi: int, suffix: str = "") -> QSpinBox:
     s.setRange(lo, hi)
     s.setSuffix(suffix)
     s.setFixedWidth(200)
+    # Qt ignores the stylesheet's left padding on spin boxes; inset the text to line up with other inputs.
+    s.lineEdit().setTextMargins(9, 0, 0, 0)
     return s
 
 
@@ -138,6 +140,7 @@ class SettingsView(QWidget):
         self.follow = QCheckBox("Follow symlinks that stay inside the prefix")
         f.addRow("", self.follow)
         hr = QHBoxLayout()
+        hr.setSpacing(12)
         self.hash = QCheckBox("SHA-256 for new and changed files, up to")
         self.hash_max = spin(1, 4096, " MB")
         hr.addWidget(self.hash)
