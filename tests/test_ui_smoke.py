@@ -70,3 +70,52 @@ def test_symlink_dialog_gating(app, db, settings, location, tmp_path):
     assert not dlg.ok.isEnabled()
     dlg.replace.setChecked(True)
     assert dlg.ok.isEnabled() and dlg.replace_existing
+
+
+def test_ctrl_d_clears_recent_changes_only_on_dashboard(app, db, settings, location, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from ui.main_window import MainWindow
+    w = MainWindow(db, settings, tmp_path / "log")
+    try:
+        w.show()
+        w.activateWindow()
+        QTest.qWaitForWindowActive(w)
+        recent = w.views["dashboard"].recent.proxy
+        last_scan = db.last_scan_time()
+        assert recent.rowCount() == 1
+
+        w.go("settings")
+        QTest.keyClick(w, Qt.Key_D, Qt.ControlModifier)
+        assert db.latest_scan_ids()  # other pages ignore the shortcut
+
+        w.go("dashboard")
+        QTest.keyClick(w, Qt.Key_D, Qt.ControlModifier)
+        assert recent.rowCount() == 0
+        assert not db.query("SELECT 1 FROM scan_changes")
+        assert db.last_scan_time() == last_scan
+        assert not ScanManager(db, settings).scan_prefix(location.prefix_id).is_baseline
+        assert os.path.exists(os.path.join(location.folder_path, "save01.dat"))
+    finally:
+        w.close()
+        w.ctx.pool.waitForDone(5000)
+
+
+def test_clear_button_asks_first(app, db, settings, location, tmp_path, monkeypatch):
+    from ui import dashboard
+    from ui.main_window import MainWindow
+    w = MainWindow(db, settings, tmp_path / "log")
+    try:
+        view = w.views["dashboard"]
+        assert view.clear_btn.isEnabled()
+        monkeypatch.setattr(dashboard, "confirm", lambda *a, **k: False)
+        view.clear_btn.click()
+        assert view.recent.proxy.rowCount() == 1
+        monkeypatch.setattr(dashboard, "confirm", lambda *a, **k: True)
+        view.clear_btn.click()
+        assert view.recent.proxy.rowCount() == 0
+        assert not view.clear_btn.isEnabled()
+    finally:
+        w.close()
+        w.ctx.pool.waitForDone(5000)

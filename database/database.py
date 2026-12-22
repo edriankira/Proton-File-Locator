@@ -241,6 +241,19 @@ class Database:
         rows = self.query(f"SELECT * FROM scan_changes WHERE scan_id IN ({marks}) ORDER BY id", scan_ids)
         return [from_row(ScanChange, r) for r in rows]
 
+    def clear_recent_changes(self) -> int:
+        """Forget all recorded changes and return how many scans had any. Never touches files on disk.
+
+        Scan rows are kept so baselines and the last scan time stay correct.
+        """
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM scan_changes")
+            return conn.execute(
+                "UPDATE scan_history SET new_files = 0, new_dirs = 0, modified_files = 0, deleted_files = 0, "
+                "renamed_files = 0 WHERE is_baseline = 0 AND "
+                "(new_files + new_dirs + modified_files + deleted_files + renamed_files) > 0"
+            ).rowcount
+
     def last_scan_time(self) -> float | None:
         row = self.query_one("SELECT MAX(scan_date) AS t FROM scan_history")
         return row["t"] if row else None

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ui.context import AppContext
+from ui.dialogs.confirm_dialog import confirm
 from ui.widgets import DataTable, StatCard, button, card, item, page_header, section_title
 from utils.filesystem import format_when
 
@@ -71,6 +73,8 @@ class DashboardView(QWidget):
         head.addWidget(section_title("Recent changes"))
         head.addStretch(1)
         head.addWidget(button("Review detected files", lambda: ctx.navigate.emit("detected"), "ghost", "search"))
+        self.clear_btn = button("Clear", self.confirm_clear_recent, "ghost", "trash")
+        head.addWidget(self.clear_btn)
         al.addLayout(head)
         self.recent = DataTable(
             ["Location", "When", "Trigger", "New", "Modified", "Deleted"], stretch_column=0,
@@ -82,6 +86,23 @@ class DashboardView(QWidget):
         self.recent.doubleClicked.connect(lambda _: ctx.navigate.emit("detected"))
         al.addWidget(self.recent)
         lay.addWidget(activity, 1)
+
+        # Hidden shortcut that skips the confirmation. Qt only fires it while this page is the visible one.
+        self.clear_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
+        self.clear_shortcut.setAutoRepeat(False)
+        self.clear_shortcut.activated.connect(self.clear_recent)
+
+    def confirm_clear_recent(self) -> None:
+        if confirm(self, "Clear recent changes?",
+                   "This removes the recorded changes here, in Detected Files and in each scan history. "
+                   "Your games, saves and backups are not touched. This cannot be undone.",
+                   confirm_text="Clear changes", danger=True):
+            self.clear_recent()
+
+    def clear_recent(self) -> None:
+        if self.ctx.db.clear_recent_changes():
+            self.ctx.notify.emit("Recent changes cleared", "success")
+            self.ctx.data_changed.emit()
 
     def scan_all(self) -> None:
         def work(progress, cancel_event):
@@ -126,3 +147,4 @@ class DashboardView(QWidget):
             if len(rows) >= 50:
                 break
         self.recent.set_rows(rows)
+        self.clear_btn.setEnabled(bool(rows))
